@@ -1,3 +1,75 @@
 spring:
   application:
     name: fuelcast-service
+
+  datasource:
+    url: jdbc:mysql://localhost:3306/fuelcast_dev?useSSL=false&allowPublicKeyRetrieval=true
+    username: root
+    password: tiger123
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+
+  jpa:
+    hibernate:
+      ddl-auto: ${JPA_DDL_AUTO:update}
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: false
+        type:
+          preferred_uuid_jdbc_type: CHAR
+
+  mail:
+    host: ${MAIL_HOST:smtp.gmail.com}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME:pawanfullstack@gmail.com}
+    password: ${MAIL_PASSWORD:lyvuhavxjvghzqwf}
+    properties:
+      mail:
+        smtp:
+          auth: true
+          starttls:
+            enable: true
+
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 20MB
+
+fuelcast:
+  app:
+    seed-sample-data: ${SEED_SAMPLE_DATA:true}
+    jwtSecret: ${JWT_SECRET:RmVlbENhc3RTZWN1cmVKV1RTZWNyZXRLZXkyMDI2Rm9ySHMyNTZTaWduaW5nMTIzNDU2}
+    jwtExpirationMs: ${JWT_EXPIRATION_MS:3600000}
+    jwtRefreshExpirationMs: ${JWT_REFRESH_EXPIRATION_MS:604800000}
+    storage:
+      local-dir: ${STORAGE_LOCAL_DIR:./uploads}
+    white:
+      list:
+        urls: >
+          /,
+          /error,
+          /error/**,
+          /swagger-resources,
+          /swagger-resources/**,
+          /swagger-ui.html,
+          /swagger-ui/**,
+          /v3/api-docs/**,
+          /webjars/**,
+          /auth/**,
+          /actuator/health,
+          /actuator/info
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+server:
+  port: ${SERVER_PORT:8084}
+  servlet:
+    context-path: /api/fuelcast
