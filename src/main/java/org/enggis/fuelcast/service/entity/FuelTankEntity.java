@@ -63,6 +63,10 @@ public class FuelTankEntity extends BaseEntity {
     @Column(name = "last_dip_sync_at")
     private Instant lastDipSyncAt;
 
+    /** When the stock was last replaced by a measurement, as opposed to changed by a sale, delivery or loss. */
+    @Column(name = "stock_measured_at")
+    private Instant stockMeasuredAt;
+
     @Column(name = "is_active", nullable = false)
     @Builder.Default
     private boolean isActive = true;

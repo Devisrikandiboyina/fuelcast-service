@@ -5,6 +5,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.enggis.fuelcast.service.dto.request.ExtractMeterRequest;
+import org.enggis.fuelcast.service.dto.request.SelectReadingRequest;
 import org.enggis.fuelcast.service.dto.request.FuelTestingRequest;
 import org.enggis.fuelcast.service.dto.request.ManualDipRequest;
 import org.enggis.fuelcast.service.dto.request.PaymentCollectionRequest;
@@ -85,12 +86,32 @@ public class StaffPortalController {
                 .build());
     }
 
+    @PostMapping("/ocr/{extractionId}/select")
+    @Operation(summary = "Choose which row of a multi-nozzle screen is meant")
+    public ResponseEntity<ApiResponse<OcrExtractionResponse>> selectReading(
+            @PathVariable UUID extractionId, @Valid @RequestBody SelectReadingRequest request) {
+        return ResponseEntity.ok(ApiResponse.<OcrExtractionResponse>builder()
+                .data(ocrService.select(extractionId, request.getReading()))
+                .message("Reading selected")
+                .build());
+    }
+
     @PostMapping("/fuel-testing")
-    @Operation(summary = "Log a fuel test with before and after photos")
+    @Operation(summary = "Log a fuel test with the meter before and after it")
     public ResponseEntity<ApiResponse<FuelTestingResponse>> logFuelTest(@Valid @RequestBody FuelTestingRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.<FuelTestingResponse>builder()
                 .data(fuelTestingService.logTest(request))
                 .message("Fuel test saved")
+                .build());
+    }
+
+    @GetMapping("/fuel-testing/my-records")
+    @Operation(summary = "Fuel tests of the signed-in staff member on one business date, today by default")
+    public ResponseEntity<ApiResponse<List<FuelTestingResponse>>> getMyFuelTests(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        return ResponseEntity.ok(ApiResponse.<List<FuelTestingResponse>>builder()
+                .data(fuelTestingService.getMyTests(date))
+                .message("Fuel tests fetched successfully")
                 .build());
     }
 

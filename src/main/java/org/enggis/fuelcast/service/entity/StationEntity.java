@@ -95,6 +95,10 @@ public class StationEntity extends BaseEntity {
     @Column(name = "authorized_testing_liters", precision = 10, scale = 2)
     private java.math.BigDecimal authorizedTestingLiters;
 
+    /** Off, or empty, until a real tank sensor sends readings. Tank levels then come from manual dips only. */
+    @Column(name = "sensor_enabled")
+    private Boolean sensorEnabled;
+
     @Column(name = "dip_variance_tolerance_liters", precision = 10, scale = 2)
     private java.math.BigDecimal dipVarianceToleranceLiters;
 }

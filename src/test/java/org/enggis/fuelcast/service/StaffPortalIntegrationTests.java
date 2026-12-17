@@ -175,6 +175,29 @@ class StaffPortalIntegrationTests {
     }
 
     @Test
+    void aScreenWithTwoNozzlesNeedsAChoiceAndServesEachNozzleOnce() throws Exception {
+        byte[] image = UUID.randomUUID().toString().getBytes();
+        String first = twoNozzlePhoto(ravi, image);
+        openingWith(ravi, raviN1, nozzle1, first).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("Choose the one for this nozzle")));
+        select(ravi, first, 2).andExpect(status().isBadRequest());
+        select(suresh, first, 0).andExpect(status().isNotFound());
+        select(ravi, first, 0).andExpect(status().isOk()).andExpect(jsonPath("$.data.detectedValue").value(12543.67));
+        openingWith(ravi, raviN1, nozzle1, first).andExpect(status().isCreated());
+        select(ravi, first, 1).andExpect(status().isBadRequest());
+
+        String second = twoNozzlePhoto(ravi, image);
+        select(ravi, second, 0).andExpect(status().isBadRequest());
+        select(ravi, second, 1).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.readings[0].alreadyUsed").value(true));
+        openingWith(ravi, raviN2, nozzle2, second).andExpect(status().isCreated());
+
+        // Both rows are used now
+        send(post("/staff/ocr/extract-meter"), ravi, json("imageUrl", upload(ravi, image)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void openingThatDiffersFromTheLastClosingIsFlaggedForTheOwner() throws Exception {
         completeMorning(1200, 5300, 50000);
         roster(evening, sureshId, nozzle1, nozzle2);
@@ -207,7 +230,7 @@ class StaffPortalIntegrationTests {
         test(ravi, raviN1, 1040, 1045, 5).andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.actualLiters").value(5))
                 .andExpect(jsonPath("$.data.excessLiters").value(0))
-                .andExpect(jsonPath("$.data.reviewStatus").value("WITHIN_LIMIT"));
+                .andExpect(jsonPath("$.data.reviewStatus").value("APPROVED"));
 
         closing(ravi, r1, 900).andExpect(status().isBadRequest());
         closing(ravi, r1, 1205).andExpect(status().isOk());
@@ -392,30 +415,142 @@ class StaffPortalIntegrationTests {
     // --- testing and dips ---
 
     @Test
-    void excessTestingNeedsTheOwnerAndChangesTheSalesAmount() throws Exception {
+    void excessTestingIsFlaggedAndOnlyReturnedFuelIsNotBilled() throws Exception {
         String r1 = idOf(opening(ravi, raviN1, nozzle1, 1000));
         String r2 = idOf(opening(ravi, raviN2, nozzle2, 5000));
         test(ravi, raviN1, 990, 1010, 5).andExpect(status().isBadRequest());
         test(ravi, raviN1, 1010, 1018, 9).andExpect(status().isBadRequest());
-        String testId = idOf(test(ravi, raviN1, 1010, 1018, 8).andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.excessLiters").value(3))
-                .andExpect(jsonPath("$.data.nonBillableLiters").value(5))
-                .andExpect(jsonPath("$.data.reviewStatus").value("PENDING_REVIEW")));
+        // Typed readings are allowed for testing, but going over the limit needs an explanation
+        typedTest(raviN1, 1010, 1005, 0, "x").andExpect(status().isBadRequest());
+        typedTest(raviN1, 1010, 1040, 5, "").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("Explain")));
+        typedTest(raviN2, 5000, 5005, 5, "").andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.reviewStatus").value("APPROVED"))
+                .andExpect(jsonPath("$.data.beforeImageUrl").isEmpty());
+        String testId = idOf(typedTest(raviN1, 1010, 1040, 5, "Filter was cleaned").andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.actualLiters").value(30))
+                .andExpect(jsonPath("$.data.excessLiters").value(25))
+                .andExpect(jsonPath("$.data.reviewStatus").value("FLAGGED_EXCESS")));
         ownerNotified("Excess fuel testing");
-        send(get("/retailer/alerts?resolved=false"), owner, null)
-                .andExpect(jsonPath("$.data[*].title", hasItem("Excess fuel testing: Nozzle N1")));
-        closing(ravi, r1, 1108).andExpect(status().isOk());
-        closing(ravi, r2, 5000).andExpect(status().isOk());
-        send(post("/staff/handovers/submit"), ravi, submitBody(raviN1, 10000, 0, 0)).andExpect(status().isOk());
-        assertThat(duty(ravi).at("/payment/expectedSalesAmount").decimalValue()).isEqualByComparingTo("10300");
+        openAlerts("EXCESS_TESTING", "CRITICAL", 1);
 
-        send(patch("/retailer/stations/" + stationId + "/fuel-testing/" + testId + "/review"), owner, "{\"approved\": true}")
-                .andExpect(status().isOk());
+        closing(ravi, r1, 1105).andExpect(status().isOk());
+        closing(ravi, r2, 5005).andExpect(status().isOk());
+        send(post("/staff/handovers/submit"), ravi, submitBody(raviN1, 10000, 0, 0)).andExpect(status().isOk());
+        // (105 - 5) + (5 - 5) litres at 100
         assertThat(duty(ravi).at("/payment/expectedSalesAmount").decimalValue()).isEqualByComparingTo("10000");
+        send(get("/retailer/stations/" + stationId + "/daily-sales?date=" + day), owner, null)
+                .andExpect(jsonPath("$.data.totalSalesLiters").value(100));
+
+        send(get("/staff/fuel-testing/my-records?date=" + day), ravi, null).andExpect(jsonPath("$.data", hasSize(2)));
+        send(get("/staff/fuel-testing/my-records?date=" + day), suresh, null).andExpect(jsonPath("$.data", hasSize(0)));
+        send(get("/retailer/stations/" + stationId + "/fuel-testing?date=" + day + "&dispensingPointId=" + nozzle1), owner, null)
+                .andExpect(jsonPath("$.data", hasSize(1)));
+
+        String review = "/retailer/fuel-testing/" + testId + "/review";
+        send(post(review), ravi, "{\"approved\": true}").andExpect(status().isForbidden());
+        send(post(review), newRetailer(key + "x"), "{\"approved\": true}").andExpect(status().is4xxClientError());
+        send(post(review), owner, "{\"approved\": false, \"reviewNotes\": \"Too much\"}")
+                .andExpect(jsonPath("$.data.reviewStatus").value("FLAGGED_EXCESS"));
+        openAlerts("EXCESS_TESTING", "CRITICAL", 0);
+        send(post(review), owner, "{\"approved\": true}").andExpect(status().isBadRequest());
+    }
+
+    // --- evaporation ---
+
+    @Test
+    void evaporationKeepsReportedVerifiedPendingAndUnexplainedApart() throws Exception {
+        String url = "/retailer/stations/" + stationId + "/evaporation?date=" + day;
+        String r1 = idOf(opening(ravi, raviN1, nozzle1, 1000));
+        typedTest(raviN1, 1010, 1015, 5, "").andExpect(status().isCreated());
+
+        // Nobody measured the tank on the day before, so the loss is unknown rather than zero
+        send(get(url), owner, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").isEmpty())
+                .andExpect(jsonPath("$.data[0].expectedBookStockLiters").isEmpty())
+                .andExpect(jsonPath("$.data[0].testingReturnedLiters").value(5))
+                .andExpect(jsonPath("$.data[0].openNozzles").value(1));
+        report(owner, day.minusDays(1), 10000, 0).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ATTENTION_REQUIRED"));
+
+        report(ravi, day, 9790, 10).andExpect(status().isForbidden());
+        send(put("/retailer/staff/" + raviId), owner, "{\"grantTankDip\": true, \"grantCorrectionApproval\": true}")
+                .andExpect(status().isOk());
+        ravi = login("ravi." + key + "@fuels.in");
+        report(ravi, day, 25001, 10).andExpect(status().isBadRequest());
+        report(ravi, day.plusDays(5), 9790, 10).andExpect(status().isBadRequest());
+        String id = idOf(report(ravi, day, 9790, 10).andExpect(status().isOk()));
+        openAlerts("UNVERIFIED_EVAPORATION", "WARNING", 1);
+        send(get("/notifications"), owner, null)
+                .andExpect(jsonPath("$.data.items[*].title", hasItem(containsString("Evaporation to verify"))));
+
+        verifyEvaporation(suresh, id, 5).andExpect(status().isForbidden());
+        verifyEvaporation(ravi, id, 5).andExpect(status().isBadRequest());
+        verifyEvaporation(newRetailer(key + "y"), id, 5).andExpect(status().is4xxClientError());
+        verifyEvaporation(owner, id, 11).andExpect(status().isBadRequest());
+        verifyEvaporation(owner, id, 6).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pendingVerificationLiters").value(4))
+                .andExpect(jsonPath("$.data.unexplainedLossLiters").value(209));
+        openAlerts("UNVERIFIED_EVAPORATION", "WARNING", 1);
+
+        // The shift closes after the dip and even after the verification: 10,000 - 205 metered + 5 returned = 9,800 expected
+        closing(ravi, r1, 1205).andExpect(status().isOk());
+        send(get(url), owner, null)
+                .andExpect(jsonPath("$.data[0].yesterdayClosingLiters").value(10000))
+                .andExpect(jsonPath("$.data[0].meteredSalesLiters").value(205))
+                .andExpect(jsonPath("$.data[0].expectedBookStockLiters").value(9800))
+                .andExpect(jsonPath("$.data[0].physicalVarianceLiters").value(10))
+                .andExpect(jsonPath("$.data[0].verifiedEvaporationLiters").value(6))
+                .andExpect(jsonPath("$.data[0].pendingVerificationLiters").value(4))
+                .andExpect(jsonPath("$.data[0].unexplainedLossLiters").value(4))
+                .andExpect(jsonPath("$.data[0].status").value("PENDING_VERIFICATION"));
+
+        report(ravi, day, 9700, 10).andExpect(status().isBadRequest());
+        verifyEvaporation(owner, id, 10).andExpect(jsonPath("$.data.status").value("VERIFIED"));
+        openAlerts("UNVERIFIED_EVAPORATION", "WARNING", 0);
+        // 10,000 - 205 sold + 5 returned - 10 verified, taken off once although it was verified in two steps
+        assertThat(tankVolume()).isEqualByComparingTo("9790");
+        verifyEvaporation(owner, id, 10).andExpect(jsonPath("$.data.stockDeductedLiters").value(10));
+        assertThat(tankVolume()).isEqualByComparingTo("9790");
+        // Accepting less gives the difference back
+        verifyEvaporation(owner, id, 7).andExpect(status().isOk());
+        assertThat(tankVolume()).isEqualByComparingTo("9793");
     }
 
     @Test
-    void tankDipNeedsPermissionAndNeverChangesBookStock() throws Exception {
+    void todaysDipSetsTheLevelOnceAndVerifyingItsEvaporationTakesNothingMore() throws Exception {
+        LocalDate today = day.plusDays(1);
+        String id = idOf(report(owner, today, 9980, 20).andExpect(status().isOk()));
+        assertThat(tankVolume()).isEqualByComparingTo("9980");
+        send(patch("/retailer/tanks/" + tankId + "/dip"), owner, "{\"currentVolumeLiters\": 12000}").andExpect(status().isOk());
+        // Only the evaporation changes, so the morning dip must not undo the later one
+        report(owner, today, 9980, 15).andExpect(status().isOk());
+        assertThat(tankVolume()).isEqualByComparingTo("12000");
+        verifyEvaporation(owner, id, 15).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.stockDeductedLiters").isEmpty());
+        assertThat(tankVolume()).isEqualByComparingTo("12000");
+        send(get("/retailer/stations/" + stationId + "/dips"), owner, null)
+                .andExpect(jsonPath("$.data", hasSize(2)))
+                .andExpect(jsonPath("$.data[0].measuredVolumeLiters").value(12000))
+                .andExpect(jsonPath("$.data[0].recordedBy").value("Owner"));
+        send(get("/retailer/stations/" + stationId + "/tanks/" + tankId + "/ledger"), owner, null)
+                .andExpect(jsonPath("$.data[*].movementType", everyItem(is("PHYSICAL_RECONCILIATION"))));
+    }
+
+    @Test
+    void salesBeforeAMidShiftDipAreNotTakenOffTwice() throws Exception {
+        String r1 = idOf(opening(ravi, raviN1, nozzle1, 1000));
+        MeterReadingEntity reading = readingRepository.findById(UUID.fromString(r1)).orElseThrow();
+        reading.setOpeningCapturedAt(Instant.now().minusSeconds(4 * 3600));
+        readingRepository.save(reading);
+        send(patch("/retailer/tanks/" + tankId + "/dip"), owner, "{\"currentVolumeLiters\": 9900}").andExpect(status().isOk());
+        // The nozzle sold 100 L over four hours and the tank was dipped at the very end of them
+        closing(ravi, r1, 1100).andExpect(status().isOk());
+        assertThat(tankVolume()).isBetween(new BigDecimal("9899"), new BigDecimal("9900"));
+    }
+
+    @Test
+    void tankDipNeedsPermissionAndSetsTheTankLevel() throws Exception {
         String body = """
                 {"tankId": "%s", "rawDipMm": 1450.5, "measuredVolumeLiters": 9700}""".formatted(tankId);
         send(post("/staff/dips/manual"), ravi, body).andExpect(status().isForbidden());
@@ -427,8 +562,16 @@ class StaffPortalIntegrationTests {
         send(post("/retailer/tanks/" + tankId + "/sensor-reading"), owner, "{\"measuredVolumeLiters\": 10000}")
                 .andExpect(status().is2xxSuccessful());
         send(post("/staff/dips/manual"), ravi, body).andExpect(status().isCreated());
+        assertThat(tankVolume()).isEqualByComparingTo("9700");
 
-        assertThat(tankVolume()).isEqualByComparingTo("10000");
+        // Without a sensor the stored sensor reading is not shown or compared
+        String comparison = "/retailer/stations/" + stationId + "/dip-comparison";
+        send(get(comparison), owner, null).andExpect(jsonPath("$.data[0].manualLiters").value(9700))
+                .andExpect(jsonPath("$.data[0].sensorLiters").isEmpty());
+        send(put("/retailer/stations/" + stationId + "/operations-settings"), owner, """
+                {"authorizedTestingLiters": 5, "dipVarianceToleranceLiters": 100, "sensorEnabled": true}""")
+                .andExpect(jsonPath("$.data.sensorEnabled").value(true));
+        send(post("/staff/dips/manual"), ravi, body).andExpect(status().isCreated());
         send(get("/retailer/stations/" + stationId + "/dip-comparison"), owner, null)
                 .andExpect(jsonPath("$.data[0].varianceLiters").value(-300))
                 .andExpect(jsonPath("$.data[0].exceedsTolerance").value(true))
@@ -453,9 +596,22 @@ class StaffPortalIntegrationTests {
     }
 
     private String photo(String token, double value, byte[] image) throws Exception {
-        when(ocrClient.extract(any())).thenReturn(new OcrClient.Result(BigDecimal.valueOf(value), 95, "raw"));
+        when(ocrClient.extract(any())).thenReturn(new OcrClient.Result(BigDecimal.valueOf(value), 95, "raw", List.of()));
         return data(send(post("/staff/ocr/extract-meter"), token, json("imageUrl", upload(token, image)))
                 .andExpect(status().isOk())).get("extractionId").asText();
+    }
+
+    private String twoNozzlePhoto(String token, byte[] image) throws Exception {
+        when(ocrClient.extract(any())).thenReturn(new OcrClient.Result(null, 0, "raw", List.of(
+                new OcrClient.Reading("Nozzle 1", new BigDecimal("12543.67"), 95),
+                new OcrClient.Reading("Nozzle 2", new BigDecimal("11876.23"), 97))));
+        return data(send(post("/staff/ocr/extract-meter"), token, json("imageUrl", upload(token, image)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.detectedValue").doesNotExist())).get("extractionId").asText();
+    }
+
+    private ResultActions select(String token, String photo, int row) throws Exception {
+        return send(post("/staff/ocr/" + photo + "/select"), token, "{\"reading\":" + row + "}");
     }
 
     private String upload(String token, byte[] image) throws Exception {
@@ -481,8 +637,37 @@ class StaffPortalIntegrationTests {
     private ResultActions test(String token, String assignmentId, double before, double after, double returned) throws Exception {
         return send(post("/staff/fuel-testing"), token, """
                 {"shiftAssignmentId": "%s", "beforeExtractionId": "%s", "afterExtractionId": "%s",
-                 "returnedToTankLiters": %s, "reason": "5 L calibration test"}
+                 "returnedToTankLiters": %s, "staffExplanation": "5 L calibration test"}
                 """.formatted(assignmentId, photo(token, before), photo(token, after), returned));
+    }
+
+    private ResultActions typedTest(String assignmentId, double before, double after, double returned, String why) throws Exception {
+        return send(post("/staff/fuel-testing"), ravi, """
+                {"shiftAssignmentId": "%s", "beforeReadingLiters": %s, "afterReadingLiters": %s,
+                 "returnedToTankLiters": %s, "staffExplanation": "%s"}
+                """.formatted(assignmentId, before, after, returned, why));
+    }
+
+    private ResultActions report(String token, LocalDate date, double dip, double evaporation) throws Exception {
+        return send(post("/staff/tanks/" + tankId + "/evaporation"), token, """
+                {"businessDate": "%s", "physicalDipLiters": %s, "reportedEvaporationLiters": %s}
+                """.formatted(date, dip, evaporation));
+    }
+
+    private ResultActions verifyEvaporation(String token, String id, double liters) throws Exception {
+        return send(post("/retailer/evaporation/" + id + "/verify"), token,
+                "{\"verifiedEvaporationLiters\": " + liters + "}");
+    }
+
+    private void openAlerts(String category, String severity, int count) throws Exception {
+        JsonNode alerts = data(send(get("/retailer/alerts?resolved=false"), owner, null));
+        int found = 0;
+        for (JsonNode alert : alerts) {
+            if (category.equals(alert.path("category").asText()) && severity.equals(alert.get("severity").asText())) {
+                found++;
+            }
+        }
+        assertThat(found).isEqualTo(count);
     }
 
     private String submitBody(String assignmentId, double cash, double upi, double card) {

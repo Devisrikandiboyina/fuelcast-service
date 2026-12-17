@@ -5,7 +5,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.enggis.fuelcast.service.dto.request.FuelPriceRequest;
-import org.enggis.fuelcast.service.dto.request.ReviewTestingRequest;
 import org.enggis.fuelcast.service.dto.request.StationLimitsRequest;
 import org.enggis.fuelcast.service.dto.request.UpdatePumpRequest;
 import org.enggis.fuelcast.service.dto.response.ApiResponse;
@@ -14,6 +13,7 @@ import org.enggis.fuelcast.service.dto.response.FuelTestingResponse;
 import org.enggis.fuelcast.service.dto.response.PumpResponse;
 import org.enggis.fuelcast.service.dto.response.StaffDutyResponse;
 import org.enggis.fuelcast.service.dto.response.StationSettingsResponse;
+import org.enggis.fuelcast.service.dto.response.TankDipResponse;
 import org.enggis.fuelcast.service.service.FuelTestingService;
 import org.enggis.fuelcast.service.service.PumpService;
 import org.enggis.fuelcast.service.service.ShiftPaymentService;
@@ -25,7 +25,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -66,24 +65,18 @@ public class StationMonitoringController {
     }
 
     @GetMapping("/fuel-testing")
-    @Operation(summary = "Fuel tests, the last 7 days by default")
+    @PreAuthorize("hasAnyRole('ADMIN', 'RETAILER') or hasAuthority('READING_CORRECTION:APPROVE')")
+    @Operation(summary = "Fuel tests of one date or a period, the last 7 days by default")
     public ResponseEntity<ApiResponse<List<FuelTestingResponse>>> getFuelTests(
             @PathVariable UUID stationId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) UUID dispensingPointId) {
         return ResponseEntity.ok(ApiResponse.<List<FuelTestingResponse>>builder()
-                .data(fuelTestingService.getStationTests(stationId, from, to))
+                .data(fuelTestingService.getStationTests(
+                        stationId, date != null ? date : from, date != null ? date : to, dispensingPointId))
                 .message("Fuel tests fetched successfully")
-                .build());
-    }
-
-    @PatchMapping("/fuel-testing/{testId}/review")
-    @Operation(summary = "Approve or reject testing above the limit")
-    public ResponseEntity<ApiResponse<FuelTestingResponse>> reviewFuelTest(
-            @PathVariable UUID stationId, @PathVariable UUID testId, @Valid @RequestBody ReviewTestingRequest request) {
-        return ResponseEntity.ok(ApiResponse.<FuelTestingResponse>builder()
-                .data(fuelTestingService.review(stationId, testId, request))
-                .message("Fuel test reviewed")
                 .build());
     }
 
@@ -93,6 +86,15 @@ public class StationMonitoringController {
         return ResponseEntity.ok(ApiResponse.<List<DipComparisonResponse>>builder()
                 .data(tankDipService.compare(stationId))
                 .message("Dip comparison fetched successfully")
+                .build());
+    }
+
+    @GetMapping("/dips")
+    @Operation(summary = "Recent manual dips of every tank")
+    public ResponseEntity<ApiResponse<List<TankDipResponse>>> getDips(@PathVariable UUID stationId) {
+        return ResponseEntity.ok(ApiResponse.<List<TankDipResponse>>builder()
+                .data(tankDipService.getStationDips(stationId))
+                .message("Dips fetched successfully")
                 .build());
     }
 

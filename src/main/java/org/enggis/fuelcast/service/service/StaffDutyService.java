@@ -201,7 +201,8 @@ public class StaffDutyService {
                 payment != null ? new PaymentCollectionResponse(payment.getCashAmount(), payment.getUpiAmount(),
                         payment.getCardAmount(), payment.getTotalCollected(), payment.getExpectedSalesAmount(),
                         payment.getPaymentDifference(), payment.getRemarks()) : null,
-                withNextStaff && status == ShiftStatus.ACTIVE ? nextStaff(duty) : List.of());
+                withNextStaff && status == ShiftStatus.ACTIVE ? nextStaff(duty) : List.of(),
+                StationSettingsService.testingLimit(first.getStation()));
     }
 
     private DutyNozzleResponse toNozzle(ShiftAssignmentEntity a, DutyData data) {

@@ -41,6 +41,7 @@ import org.enggis.fuelcast.service.service.NotificationService;
 import org.enggis.fuelcast.service.service.OcrService;
 import org.enggis.fuelcast.service.service.ShiftPaymentService;
 import org.enggis.fuelcast.service.service.StaffDutyService;
+import org.enggis.fuelcast.service.service.TankReconciliationCalculator;
 import org.enggis.fuelcast.service.service.TankStockService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -237,7 +238,7 @@ public class MeterReadingServiceImpl implements MeterReadingService {
                 reading.getId(), LedgerMovementType.SHIFT_CONSUMPTION, tenantId);
         if (!reading.isConsumptionPosted() && !ledgerAlreadyPosted) {
             FuelTankEntity tank = tankStockService.post(reading.getTank(), LedgerMovementType.SHIFT_CONSUMPTION,
-                    consumed.negate(), reading.getId(),
+                    stillInTank(reading, consumed).negate(), reading.getId(),
                     "Shift consumption from " + reading.getDispensingPoint().getName());
             stationTankService.evaluateAndCreateAlertIfNeeded(tank);
 
@@ -249,6 +250,12 @@ public class MeterReadingServiceImpl implements MeterReadingService {
         MeterReadingEntity saved = meterReadingRepository.save(reading);
         updateShiftConsumption(saved.getShiftAssignment());
         return mapper.toReadingResponse(saved);
+    }
+
+    /** The part of these sales that the tank's last dip or sensor reading does not show yet. */
+    private static BigDecimal stillInTank(MeterReadingEntity reading, BigDecimal sold) {
+        return TankReconciliationCalculator.soldAfterMeasurement(sold, reading.getOpeningCapturedAt(),
+                reading.getClosingCapturedAt(), reading.getTank().getStockMeasuredAt());
     }
 
     @Override
@@ -476,7 +483,7 @@ public class MeterReadingServiceImpl implements MeterReadingService {
             reading.setClosingTotalizerLiters(newClosing);
             BigDecimal newConsumed = newClosing.subtract(newOpening);
             reading.setConsumedLiters(newConsumed);
-            BigDecimal diff = newConsumed.subtract(oldConsumed);
+            BigDecimal diff = stillInTank(reading, newConsumed.subtract(oldConsumed));
             if (reading.isConsumptionPosted() && diff.signum() != 0) {
                 tankStockService.post(reading.getTank(), LedgerMovementType.CORRECTION_ADJUSTMENT, diff.negate(),
                         reading.getId(), "Compensating adjustment for reading revision #" + (reading.getRevisionNumber() + 1));

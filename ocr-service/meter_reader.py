@@ -12,13 +12,29 @@ MIN_DIGITS = 4
 MAX_DIGITS = 12
 UNSURE = 0.5
 NUMBER = re.compile(r"\d+(?:\.\d{1,3})?")
+WORD = re.compile(r"[A-Za-z]{2,}|[A-Za-z]\s*\d")
+UNIT = re.compile(r"(?i)(ltrs?|lt|l)\.?")
+LABELLED = re.compile(r"(.*[A-Za-z].*?)[\s:=]+(\d[\d.,]*\s*(?:ltrs?|lt|l)?\.?)", re.IGNORECASE)
+NOZZLE = re.compile(r"(?i)(?:nozzle|noz|nzl|hose|gun)\W*\d{1,2}")
+
+
+@dataclass
+class Reading:
+    """One row of the display."""
+
+    label: str
+    value: str
+    confidence: int
 
 
 @dataclass
 class MeterResult:
+    """Has a value when the photo shows one totalizer, or several readings when a person must say which is meant."""
+
     value: str | None
     confidence: int
     raw_text: str
+    readings: list[Reading]
 
 
 @dataclass
@@ -51,13 +67,30 @@ class MeterReader:
 
         boxes = self._detect(image)
         raw_text = " ".join(b.text for b in boxes)
-        candidates = [c for c in (self._read_line(image, line) for line in _lines(boxes)) if c]
-        if not candidates:
-            return MeterResult(None, 0, raw_text)
+        words = [b for b in boxes if WORD.search(b.text) and not UNIT.fullmatch(b.text.strip())]
+        found: list[tuple[float, Reading]] = []
+        for box in words:
+            # Detection can return a label and its number as one piece of text.
+            match = LABELLED.fullmatch(box.text.strip())
+            if match and (number := _parse(match[2], box.score)):
+                found.append((box.top, _reading(match[1].strip(), number)))
+        for line in _lines([b for b in boxes if b not in words]):
+            if number := self._read_line(image, line, words):
+                found.append((line[0].top, _reading(_label_of(line[0], boxes, words), number)))
+        rows = [reading for _, reading in sorted(found, key=lambda f: f[0])]
+        if not rows:
+            return MeterResult(None, 0, raw_text, [])
 
-        # The totalizer has more digits than the sale volume, amount or rate shown beside it.
-        value, score = max(candidates, key=lambda c: (len(c[0].replace(".", "")), c[1]))
-        return MeterResult(value, round(score * 100), raw_text)
+        # One pump screen can list several nozzles. Picking a row here could bill the wrong nozzle.
+        if sum(bool(NOZZLE.match(b.text.strip())) for b in words) > 1:
+            return MeterResult(None, 0, raw_text, [r for r in rows if NOZZLE.match(r.label)])
+        # The totalizer has more digits than the sale volume, amount or rate shown beside it. Without a clear
+        # winner there may be two totalizers.
+        longest = max(_digits(r.value) for r in rows)
+        similar = [r for r in rows if _digits(r.value) >= longest - 1]
+        if len(similar) > 1:
+            return MeterResult(None, 0, raw_text, similar)
+        return MeterResult(similar[0].value, similar[0].confidence, raw_text, similar)
 
     def _detect(self, image: np.ndarray) -> list[_Box]:
         # The 180-degree classifier mistakes seven-segment digits for upside-down text.
@@ -70,24 +103,31 @@ class MeterReader:
             for box, text, score in zip(result.boxes, result.txts, result.scores)
         ]
 
-    def _read_line(self, image: np.ndarray, line: list[_Box]) -> tuple[str, float] | None:
+    def _read_line(self, image: np.ndarray, line: list[_Box], words: list[_Box]) -> tuple[str, float] | None:
         digits = [b for b in line if any(ch.isdigit() for ch in b.text)]
         if not digits:
             return None
+        # Words beside the number are not part of it, so the strip stops where they begin.
+        start = min(b.left for b in digits)
+        end = max(b.right for b in digits)
+        beside = [b for b in words if _same_row(b, digits[0])]
+        image = image[:, : int(min((b.left for b in beside if b.left >= end), default=image.shape[1]))]
+        offset = int(max((min(b.right, start) for b in beside if b.left < start), default=0))
 
         # Detection can split one display or clip a thin leading 1, so read a wider strip in one pass.
         height = max(b.height for b in digits)
         top = max(0, int(min(b.top for b in digits) - height * 0.15))
-        left = max(0, int(min(b.left for b in digits) - height * 0.6))
+        left = max(offset, int(start - height * 0.6))
         bottom = int(max(b.bottom for b in digits) + height * 0.15)
-        right = min(image.shape[1], int(max(b.right for b in digits) + height * 0.6))
+        right = min(image.shape[1], int(end + height * 0.6))
         reading = self._recognise(image[top:bottom, left:right])
         if reading is None and len(digits) == 1:
             reading = _parse(digits[0].text, digits[0].score)
 
         # Detection can also miss the end of a display. Cutting digits off still reads as a clean number,
         # so when there is more ink beside the strip, read that too before trusting the result.
-        wide_left, wide_right = _ink_extent(image[top:bottom], left, right, int(height))
+        wide_left, wide_right = _ink_extent(image[top:bottom, offset:], left - offset, right - offset, int(height))
+        wide_left, wide_right = wide_left + offset, wide_right + offset
         if (wide_left, wide_right) == (left, right):
             return reading
         wider = self._recognise(image[top:bottom, wide_left:wide_right])
@@ -96,7 +136,7 @@ class MeterReader:
         if wider and wider[0] == reading[0]:
             return reading
         # The two disagree: offer the fuller one, marked as unsure so the photo is checked or taken again.
-        best = wider if wider and _digits(wider) > _digits(reading) else reading
+        best = wider if wider and _digits(wider[0]) > _digits(reading[0]) else reading
         return best[0], min(best[1], UNSURE)
 
     def _recognise(self, strip: np.ndarray) -> tuple[str, float] | None:
@@ -116,7 +156,7 @@ def _lines(boxes: list[_Box]) -> list[list[_Box]]:
         for line in lines:
             last = line[-1]
             height = max(last.height, box.height)
-            if abs(last.middle - box.middle) < height * 0.4 and box.left - last.right < height * 1.2:
+            if _same_row(last, box) and box.left - last.right < height * 1.2:
                 line.append(box)
                 break
         else:
@@ -124,8 +164,23 @@ def _lines(boxes: list[_Box]) -> list[list[_Box]]:
     return lines
 
 
-def _digits(reading: tuple[str, float]) -> int:
-    return len(reading[0].replace(".", ""))
+def _same_row(a: _Box, b: _Box) -> bool:
+    return abs(a.middle - b.middle) < max(a.height, b.height) * 0.4
+
+
+def _label_of(number: _Box, boxes: list[_Box], words: list[_Box]) -> str:
+    """The word directly left of a number, however far away the display puts it."""
+    left = [b for b in boxes if b is not number and b.left < number.left and _same_row(b, number)]
+    nearest = max(left, key=lambda b: b.right, default=None)
+    return nearest.text.strip(" :=") if nearest in words else ""
+
+
+def _reading(label: str, number: tuple[str, float]) -> Reading:
+    return Reading(label, number[0], round(number[1] * 100))
+
+
+def _digits(value: str) -> int:
+    return len(value.replace(".", ""))
 
 
 def _ink_extent(row: np.ndarray, left: int, right: int, reach: int) -> tuple[int, int]:

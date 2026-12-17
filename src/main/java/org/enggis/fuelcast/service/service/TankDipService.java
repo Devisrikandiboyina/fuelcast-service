@@ -19,6 +19,7 @@ import org.enggis.fuelcast.service.repository.OperationalAlertRepository;
 import org.enggis.fuelcast.service.repository.StaffProfileRepository;
 import org.enggis.fuelcast.service.repository.TankSensorReadingRepository;
 import org.enggis.fuelcast.service.service.impl.RetailerScopeHelper;
+import org.enggis.fuelcast.service.service.impl.StationTankServiceImpl;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,7 +28,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-/** Physical dips are kept apart from book stock: they are compared with it, never written over it. */
+/** Manual dips. Each one sets the tank's level, and is compared with the sensor at stations that have one. */
 @Service
 @RequiredArgsConstructor
 public class TankDipService {
@@ -40,6 +41,8 @@ public class TankDipService {
     private final TankSensorReadingRepository readingRepository;
     private final OperationalAlertRepository alertRepository;
     private final NotificationService notificationService;
+    private final TankStockService tankStockService;
+    private final StationTankServiceImpl stationTankService;
 
     @Transactional
     public TankDipResponse recordDip(ManualDipRequest request) {
@@ -50,21 +53,16 @@ public class TankDipService {
         if (request.getMeasuredVolumeLiters().compareTo(tank.getCapacityLiters()) > 0) {
             throw new BusinessValidationException("The volume cannot be more than the tank capacity (" + tank.getCapacityLiters() + " L)");
         }
-        TankSensorReadingEntity sensor = readingRepository
-                .findFirstByTankIdAndSensorSourceNotAndIsDeletedFalseOrderByRecordedAtDesc(tank.getId(), MANUAL_DIP)
-                .orElse(null);
-        TankSensorReadingEntity dip = readingRepository.save(TankSensorReadingEntity.builder()
-                .station(tank.getStation())
+        TankSensorReadingEntity sensor = latestSensorReading(tank);
+        TankSensorReadingEntity dip = tankStockService.measure(TankSensorReadingEntity.builder()
                 .tank(tank)
-                .probeCode(tank.getProbeCode())
                 .sensorSource(MANUAL_DIP)
                 .rawDipMm(request.getRawDipMm())
                 .measuredVolumeLiters(request.getMeasuredVolumeLiters())
-                .ullageLiters(tank.getCapacityLiters().subtract(request.getMeasuredVolumeLiters()))
                 .recordedByStaff(staff)
                 .recordedAt(Instant.now())
-                .tenantId(tank.getTenantId())
                 .build());
+        stationTankService.evaluateAndCreateAlertIfNeeded(tank);
         if (sensor != null) {
             alertOnVariance(tank, dip, sensor);
         }
@@ -92,20 +90,37 @@ public class TankDipService {
             TankSensorReadingEntity dip = readingRepository
                     .findFirstByTankIdAndSensorSourceAndIsDeletedFalseOrderByRecordedAtDesc(tank.getId(), MANUAL_DIP)
                     .orElse(null);
-            TankSensorReadingEntity sensor = readingRepository
-                    .findFirstByTankIdAndSensorSourceNotAndIsDeletedFalseOrderByRecordedAtDesc(tank.getId(), MANUAL_DIP)
-                    .orElse(null);
+            TankSensorReadingEntity sensor = latestSensorReading(tank);
             BigDecimal variance = dip != null && sensor != null
                     ? dip.getMeasuredVolumeLiters().subtract(sensor.getMeasuredVolumeLiters()) : null;
             return new DipComparisonResponse(tank.getId(), tank.getTankName(), tank.getFuelType(),
                     tank.getCurrentVolumeLiters(), dip != null ? dip.getRawDipMm() : null,
                     dip != null ? dip.getMeasuredVolumeLiters() : null,
-                    dip != null ? StaffDutyService.fullName(dip.getRecordedByStaff().getUser()) : null,
+                    dip != null ? recordedBy(dip) : null,
                     dip != null ? dip.getRecordedAt() : null,
                     sensor != null ? sensor.getMeasuredVolumeLiters() : null,
                     sensor != null ? sensor.getRecordedAt() : null,
                     variance, tolerance, variance != null && variance.abs().compareTo(tolerance) > 0);
         }).toList();
+    }
+
+    /** Recent dips of every tank, newest first, for the owner. */
+    @Transactional(readOnly = true)
+    public List<TankDipResponse> getStationDips(UUID stationId) {
+        StationEntity station = retailerScopeHelper.resolveAccessibleStation(stationId, null);
+        return readingRepository.findTop100ByStationIdAndSensorSourceAndIsDeletedFalseOrderByRecordedAtDesc(
+                station.getId(), MANUAL_DIP).stream().map(TankDipService::toResponse).toList();
+    }
+
+    private TankSensorReadingEntity latestSensorReading(FuelTankEntity tank) {
+        return StationSettingsService.sensorEnabled(tank.getStation())
+                ? readingRepository.findFirstByTankIdAndSensorSourceNotAndIsDeletedFalseOrderByRecordedAtDesc(
+                        tank.getId(), MANUAL_DIP).orElse(null)
+                : null;
+    }
+
+    private static String recordedBy(TankSensorReadingEntity dip) {
+        return dip.getRecordedByStaff() == null ? "Owner" : StaffDutyService.fullName(dip.getRecordedByStaff().getUser());
     }
 
     private void alertOnVariance(FuelTankEntity tank, TankSensorReadingEntity dip, TankSensorReadingEntity sensor) {
@@ -139,7 +154,7 @@ public class TankDipService {
 
     private static TankDipResponse toResponse(TankSensorReadingEntity r) {
         return new TankDipResponse(r.getId(), r.getTank().getId(), r.getTank().getTankName(), r.getTank().getFuelType(),
-                r.getRawDipMm(), r.getMeasuredVolumeLiters(), StaffDutyService.fullName(r.getRecordedByStaff().getUser()),
+                r.getRawDipMm(), r.getMeasuredVolumeLiters(), recordedBy(r),
                 r.getRecordedAt());
     }
 }

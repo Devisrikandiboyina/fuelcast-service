@@ -26,9 +26,9 @@ public record FuelTestingResponse(
         BigDecimal actualLiters,
         BigDecimal excessLiters,
         BigDecimal returnedToTankLiters,
-        BigDecimal nonBillableLiters,
-        String reason,
+        String staffExplanation,
         TestingReviewStatus reviewStatus,
         String reviewNotes,
+        Instant reviewedAt,
         Instant testedAt) {
 }

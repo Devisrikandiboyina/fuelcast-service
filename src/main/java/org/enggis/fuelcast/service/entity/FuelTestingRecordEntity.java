@@ -40,6 +40,11 @@ public class FuelTestingRecordEntity extends BaseEntity {
     @JoinColumn(name = "dispensing_point_id", nullable = false)
     private DispensingPointEntity dispensingPoint;
 
+    /** Kept here because a nozzle can be moved to another tank later. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "tank_id")
+    private FuelTankEntity tank;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "shift_assignment_id", nullable = false)
     private ShiftAssignmentEntity shiftAssignment;
@@ -57,13 +62,13 @@ public class FuelTestingRecordEntity extends BaseEntity {
     @Column(name = "before_reading", nullable = false, precision = 14, scale = 2)
     private BigDecimal beforeReading;
 
-    @Column(name = "before_image_url", nullable = false, length = 500)
+    @Column(name = "before_image_url", length = 500)
     private String beforeImageUrl;
 
     @Column(name = "after_reading", nullable = false, precision = 14, scale = 2)
     private BigDecimal afterReading;
 
-    @Column(name = "after_image_url", nullable = false, length = 500)
+    @Column(name = "after_image_url", length = 500)
     private String afterImageUrl;
 
     @Column(name = "actual_liters", nullable = false, precision = 10, scale = 2)
@@ -94,14 +99,4 @@ public class FuelTestingRecordEntity extends BaseEntity {
 
     @Column(name = "tested_at", nullable = false)
     private Instant testedAt;
-
-    /**
-     * Litres left out of the sales amount. Only fuel that went back to the tank counts, and anything above the
-     * station limit stays billable until the owner approves it.
-     */
-    public BigDecimal nonBillableLiters() {
-        BigDecimal accepted = reviewStatus == TestingReviewStatus.WITHIN_LIMIT
-                || reviewStatus == TestingReviewStatus.APPROVED ? actualLiters : actualLiters.min(authorizedLiters);
-        return returnedToTankLiters.min(accepted);
-    }
 }

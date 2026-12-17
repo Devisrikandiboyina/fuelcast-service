@@ -2,6 +2,7 @@
 
 import os
 import secrets
+from dataclasses import asdict
 from threading import Lock
 from typing import Annotated
 
@@ -37,4 +38,9 @@ def extract_meter(
             result = reader.read(content)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    return {"value": result.value, "confidence": result.confidence, "rawText": result.raw_text}
+    return {
+        "value": result.value,
+        "confidence": result.confidence,
+        "rawText": result.raw_text,
+        "readings": [asdict(r) for r in result.readings],
+    }

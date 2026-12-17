@@ -1,6 +1,7 @@
 package org.enggis.fuelcast.service.service.impl;
 
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -232,6 +233,12 @@ public class DailySalesServiceImpl implements DailySalesService {
         List<MeterReadingEntity> readings = meterReadingRepository
                 .findAllByStationIdAndBusinessDateAndTenantIdAndIsDeletedFalse(stationId, businessDate, tenantId);
 
+        Map<UUID, BigDecimal> returned = testingRepository
+                .findAllByStationIdAndBusinessDateBetweenAndIsDeletedFalseOrderByTestedAtDesc(
+                        stationId, businessDate, businessDate).stream()
+                .collect(Collectors.toMap(t -> t.getShiftAssignment().getId(),
+                        FuelTestingRecordEntity::getReturnedToTankLiters, BigDecimal::add));
+
         BigDecimal total = BigDecimal.ZERO;
         Map<UUID, DailySalesSummaryResponse.NozzleSalesItem> nozzleMap = new LinkedHashMap<>();
         Map<UUID, DailySalesSummaryResponse.ShiftSalesItem> shiftMap = new LinkedHashMap<>();
@@ -241,7 +248,10 @@ public class DailySalesServiceImpl implements DailySalesService {
             if (r.getConsumedLiters() == null) {
                 continue;
             }
-            BigDecimal liters = r.getConsumedLiters();
+            // Testing fuel that went back to the tank passed the meter but was not sold.
+            BigDecimal liters = r.getConsumedLiters()
+                    .subtract(returned.getOrDefault(r.getShiftAssignment().getId(), BigDecimal.ZERO))
+                    .max(BigDecimal.ZERO);
             total = total.add(liters);
 
             DispensingPointEntity pt = r.getDispensingPoint();
@@ -319,7 +329,7 @@ public class DailySalesServiceImpl implements DailySalesService {
                 .map(field).filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal testing = testingRepository
                 .findAllByStationIdAndBusinessDateBetweenAndIsDeletedFalseOrderByTestedAtDesc(stationId, date, date).stream()
-                .map(FuelTestingRecordEntity::nonBillableLiters).reduce(BigDecimal.ZERO, BigDecimal::add);
+                .map(FuelTestingRecordEntity::getReturnedToTankLiters).reduce(BigDecimal.ZERO, BigDecimal::add);
         long handoversPending = shiftAssignmentRepository
                 .findAllByStationIdAndShiftDateAndTenantIdAndIsDeletedFalse(stationId, date, tenantId).stream()
                 .filter(a -> a.getStatus() == ShiftStatus.HANDOVER_PENDING).count();

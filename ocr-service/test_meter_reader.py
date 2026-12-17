@@ -1,8 +1,9 @@
 import io
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from main import app
 from meter_reader import _parse
@@ -94,3 +95,52 @@ def test_a_display_that_detection_cuts_short_is_read_in_full_but_marked_unsure()
     body = extract(display("13515.25")).json()
     assert float(body["value"]) == 13515.25
     assert body["confidence"] < 85
+
+
+def readings(body):
+    return [(r["label"], r["value"]) for r in body["readings"]]
+
+
+def test_a_screen_with_two_nozzles_asks_which_row_is_meant():
+    photo = Path(__file__).parent / "testdata" / "two_nozzles.jpg"
+    body = extract(photo.read_bytes()).json()
+    assert body["value"] is None
+    assert readings(body) == [("Nozzle 1", "12543.67"), ("Nozzle 2", "11876.23")]
+    assert all(r["confidence"] > 85 for r in body["readings"])
+
+
+def text_screen(rows, size=44):
+    """Draws rows of (label, value) like a dot-matrix pump screen."""
+    font = ImageFont.load_default(size)
+    image = Image.new("RGB", (760, 60 + len(rows) * (size + 34)), (150, 215, 70))
+    draw = ImageDraw.Draw(image)
+    for i, (label, value) in enumerate(rows):
+        y = 30 + i * (size + 34)
+        draw.text((40, y), label, font=font, fill=(25, 45, 20))
+        draw.text((380, y), value, font=font, fill=(25, 45, 20))
+    buffer = io.BytesIO()
+    image.filter(ImageFilter.GaussianBlur(0.8)).save(buffer, "JPEG", quality=88)
+    return buffer.getvalue()
+
+
+def test_a_label_beside_a_single_reading_is_ignored():
+    body = extract(text_screen([("Nozzle 2", "11876.23 L")])).json()
+    assert body["value"] == "11876.23"
+    assert readings(body) == [("Nozzle 2", "11876.23")]
+
+
+def test_the_totalizer_is_preferred_over_a_sale():
+    body = extract(text_screen([("TOTAL", "125430.50 L"), ("SALE", "45.20 L"), ("RATE", "102.50")])).json()
+    assert body["value"] == "125430.50"
+
+
+def test_two_unlabelled_totalizers_are_not_guessed():
+    body = extract(text_screen([("", "12543.67"), ("", "11876.23")])).json()
+    assert body["value"] is None
+    assert readings(body) == [("", "12543.67"), ("", "11876.23")]
+
+
+def test_one_unreadable_nozzle_row_still_asks():
+    body = extract(text_screen([("Nozzle 1", "12543.67 L"), ("Nozzle 2", "ERROR")])).json()
+    assert body["value"] is None
+    assert readings(body) == [("Nozzle 1", "12543.67")]

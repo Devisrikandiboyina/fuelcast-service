@@ -5,8 +5,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.enggis.fuelcast.service.constants.AppConstants;
 import org.enggis.fuelcast.service.entity.*;
 import org.enggis.fuelcast.service.enums.*;
-import org.enggis.fuelcast.service.service.StaffDutyService;
 import org.enggis.fuelcast.service.repository.*;
+import org.enggis.fuelcast.service.service.FuelTestingService;
+import org.enggis.fuelcast.service.service.StaffDutyService;
+import org.enggis.fuelcast.service.service.TankEvaporationService;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -16,6 +18,7 @@ import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
+import java.util.UUID;
 
 @Component
 @Slf4j
@@ -38,6 +41,9 @@ public class SampleDatasetSeeder {
     private final StaffProfileRepository staffProfileRepository;
     private final ShiftConfigRepository shiftConfigRepository;
     private final ShiftAssignmentRepository shiftAssignmentRepository;
+    private final MeterReadingRepository meterReadingRepository;
+    private final FuelTestingRecordRepository fuelTestingRecordRepository;
+    private final TankEvaporationRecordRepository tankEvaporationRecordRepository;
     private final OperationalAlertRepository operationalAlertRepository;
     private final DisputeTicketRepository disputeTicketRepository;
     private final PlatformSettingsRepository platformSettingsRepository;
@@ -104,7 +110,7 @@ public class SampleDatasetSeeder {
         retailer.setOwnerUserId(retUser.getId());
         retailerRepository.save(retailer);
 
-        // 4. Station: Sharma Fuels (Benz Circle) with 3 Ground Tanks (Diesel, Petrol, Power Petrol)
+        // 4. Station: Sharma Fuels (Benz Circle) with 3 Ground Tanks (Petrol, Diesel, Power Petrol)
         StationEntity station = stationRepository.save(StationEntity.builder()
                 .distributor(distributor)
                 .retailer(retailer)
@@ -127,15 +133,15 @@ public class SampleDatasetSeeder {
                 .tenantId(tenantId)
                 .build());
 
+        FuelTankEntity petrolTank = createGroundTankWithPointsAndHistory(
+                station, "Tank 1 (Regular Petrol)", FuelType.PETROL,
+                BigDecimal.valueOf(12750), BigDecimal.valueOf(15000), BigDecimal.valueOf(2500),
+                BigDecimal.valueOf(1740), "ATG-SN-4411", 2, "PTL-P", "Petrol Point", tenantId);
+
         FuelTankEntity dieselTank = createGroundTankWithPointsAndHistory(
-                station, "Tank 1 (Main Diesel)", FuelType.DIESEL,
+                station, "Tank 2 (Main Diesel)", FuelType.DIESEL,
                 BigDecimal.valueOf(4200), BigDecimal.valueOf(20000), BigDecimal.valueOf(3000),
                 BigDecimal.valueOf(2000), "ATG-SN-4410", 3, "DSL-P", "Diesel Point", tenantId);
-
-        FuelTankEntity petrolTank = createGroundTankWithPointsAndHistory(
-                station, "Tank 2 (Regular Petrol)", FuelType.PETROL,
-                BigDecimal.valueOf(8550), BigDecimal.valueOf(15000), BigDecimal.valueOf(2500),
-                BigDecimal.valueOf(1740), "ATG-SN-4411", 2, "PTL-P", "Petrol Point", tenantId);
 
         createGroundTankWithPointsAndHistory(
                 station, "Tank 3 (Speed Premium)", FuelType.POWER_PETROL,
@@ -151,7 +157,7 @@ public class SampleDatasetSeeder {
                 .tank(dieselTank)
                 .severity(AlertSeverity.CRITICAL)
                 .channel("IN_APP")
-                .title("Critical Low Stock Alert: Tank 1 (Main Diesel)")
+                .title("Critical Low Stock Alert: Tank 2 (Main Diesel)")
                 .message("Current stock is 4,200 L (21%). Safe threshold of 3,000 L will be breached soon.")
                 .resolved(false)
                 .tenantId(tenantId)
@@ -206,6 +212,8 @@ public class SampleDatasetSeeder {
                 .tenantId(tenantId)
                 .build());
 
+        seedSampleLosses(staffProfile, retUser, morningShift, petrolTank, today.minusDays(1));
+
         // 7. Tanker Fleet & Refill Orders & Dispute Ticket
         TankerEntity t1 = tankerRepository.save(TankerEntity.builder()
                 .distributor(distributor).registrationNumber("AP16 TX 2690").totalCapacityLiters(16000)
@@ -256,6 +264,87 @@ public class SampleDatasetSeeder {
     }
 
     /**
+     * Yesterday's morning shift on petrol: a normal 5 L test, a 30 L test that went over the limit, and an evaporation
+     * report of which half is verified.
+     */
+    private void seedSampleLosses(StaffProfileEntity staff, UserEntity owner, ShiftConfigEntity shift,
+            FuelTankEntity tank, LocalDate date) {
+        List<DispensingPointEntity> points = dispensingPointRepository
+                .findAllByTankIdAndTenantIdAndIsDeletedFalse(tank.getId(), tank.getTenantId()).stream()
+                .sorted(Comparator.comparing(DispensingPointEntity::getPointCode)).toList();
+        Instant start = ZonedDateTime.of(date, shift.getStartTime(), StaffDutyService.STATION_ZONE).toInstant();
+        Instant end = ZonedDateTime.of(date, shift.getEndTime(), StaffDutyService.STATION_ZONE).toInstant();
+        int[] sold = {265, 260};
+        int[] tested = {5, 30};
+        for (int i = 0; i < 2; i++) {
+            DispensingPointEntity point = points.get(i);
+            BigDecimal opening = point.getCurrentTotalizerLiters().subtract(BigDecimal.valueOf(sold[i]));
+            ShiftAssignmentEntity duty = shiftAssignmentRepository.save(ShiftAssignmentEntity.builder()
+                    .station(tank.getStation()).shiftConfig(shift).staffProfile(staff).dispensingPoint(point)
+                    .shiftDate(date).scheduledStartAt(start).scheduledEndAt(end).actualStartAt(start).actualEndAt(end)
+                    .status(ShiftStatus.COMPLETED).tenantId(tank.getTenantId()).build());
+            meterReadingRepository.save(MeterReadingEntity.builder()
+                    .station(tank.getStation()).tank(tank).dispensingPoint(point).shiftAssignment(duty)
+                    .submittedByUserId(staff.getUser().getId()).businessDate(date)
+                    .openingTotalizerLiters(opening).openingCapturedAt(start)
+                    .closingTotalizerLiters(point.getCurrentTotalizerLiters()).closingCapturedAt(end)
+                    .consumedLiters(BigDecimal.valueOf(sold[i])).consumptionPosted(true)
+                    .status(ReadingStatus.CLOSED_LOCKED).tenantId(tank.getTenantId()).build());
+            BigDecimal before = opening.add(BigDecimal.valueOf(50));
+            BigDecimal actual = BigDecimal.valueOf(tested[i]);
+            BigDecimal limit = BigDecimal.valueOf(5);
+            BigDecimal excess = actual.subtract(limit);
+            FuelTestingRecordEntity test = fuelTestingRecordRepository.save(FuelTestingRecordEntity.builder()
+                    .station(tank.getStation()).tank(tank).dispensingPoint(point).shiftAssignment(duty).staffProfile(staff)
+                    .businessDate(date).authorizedLiters(limit).beforeReading(before).afterReading(before.add(actual))
+                    .actualLiters(actual).excessLiters(excess).returnedToTankLiters(limit)
+                    .reason(excess.signum() > 0 ? "Repeated the check after the dispenser filter was cleaned" : "5 L density check")
+                    .reviewStatus(excess.signum() > 0 ? TestingReviewStatus.FLAGGED_EXCESS : TestingReviewStatus.APPROVED)
+                    .testedAt(start.plus(1, ChronoUnit.HOURS)).tenantId(tank.getTenantId()).build());
+            if (excess.signum() > 0) {
+                saveSampleAlert(tank, FuelTestingService.EXCESS_TESTING, AlertSeverity.CRITICAL, test.getId(),
+                        "Excess fuel testing: " + point.getName(),
+                        "Ravi tested 30 L on " + point.getName() + ", 25 L above the 5 L limit.");
+            }
+        }
+
+        tankEvaporationRecordRepository.save(TankEvaporationRecordEntity.builder()
+                .station(tank.getStation()).tank(tank).businessDate(date.minusDays(1))
+                .deliveriesReceivedLiters(BigDecimal.ZERO).meteredSalesLiters(BigDecimal.ZERO)
+                .testingReturnedLiters(BigDecimal.ZERO).physicalDipLiters(BigDecimal.valueOf(15000))
+                .dipTakenAt(end.minus(1, ChronoUnit.DAYS))
+                .reportedEvaporationLiters(BigDecimal.ZERO).verifiedEvaporationLiters(BigDecimal.ZERO)
+                .pendingVerificationLiters(BigDecimal.ZERO).status(EvaporationStatus.ATTENTION_REQUIRED)
+                .reportedByUserId(staff.getUser().getId()).reportedByName("Ravi Kumar")
+                .tenantId(tank.getTenantId()).build());
+
+        // 15,000 closing stock - 525 metered + 10 returned = 14,485 expected, 14,470 measured
+        TankEvaporationRecordEntity record = tankEvaporationRecordRepository.save(TankEvaporationRecordEntity.builder()
+                .station(tank.getStation()).tank(tank).businessDate(date)
+                .yesterdayClosingLiters(BigDecimal.valueOf(15000)).deliveriesReceivedLiters(BigDecimal.ZERO)
+                .meteredSalesLiters(BigDecimal.valueOf(525)).testingReturnedLiters(BigDecimal.TEN)
+                .expectedBookStockLiters(BigDecimal.valueOf(14485)).physicalDipLiters(BigDecimal.valueOf(14470))
+                .physicalVarianceLiters(BigDecimal.valueOf(15))
+                .reportedEvaporationLiters(BigDecimal.TEN).verifiedEvaporationLiters(BigDecimal.valueOf(5))
+                .pendingVerificationLiters(BigDecimal.valueOf(5)).unexplainedLossLiters(BigDecimal.TEN)
+                .status(EvaporationStatus.PENDING_VERIFICATION)
+                .reportedByUserId(staff.getUser().getId()).reportedByName("Ravi Kumar").notes("Hot afternoon")
+                .verifiedByUserId(owner.getId()).verifiedAt(end).reviewNotes("5 L accepted, checking the rest")
+                .tenantId(tank.getTenantId()).build());
+        saveSampleAlert(tank, TankEvaporationService.UNVERIFIED_EVAPORATION, AlertSeverity.WARNING, record.getId(),
+                "Evaporation to verify: " + tank.getTankName(),
+                "Ravi Kumar reported 10 L for " + date + ". 5 L is not verified.");
+    }
+
+    private void saveSampleAlert(FuelTankEntity tank, String category, AlertSeverity severity, UUID referenceId,
+            String title, String message) {
+        operationalAlertRepository.save(OperationalAlertEntity.builder()
+                .distributor(tank.getStation().getDistributor()).station(tank.getStation()).tank(tank)
+                .category(category).severity(severity).referenceId(referenceId).title(title).message(message)
+                .tenantId(tank.getTenantId()).build());
+    }
+
+    /**
      * Groups the sample station's nozzles into pumps (two per pump) so the duty roster has pumps to show.
      * Only touches the sample station, and only while none of its nozzles has a dispensing unit yet.
      */
@@ -295,6 +384,7 @@ public class SampleDatasetSeeder {
                 .probeCode(probeCode)
                 .configuredNozzleCount(nozzleCount)
                 .lastDipSyncAt(Instant.now())
+                .stockMeasuredAt(Instant.now())
                 .isActive(true)
                 .tenantId(tenantId)
                 .build());

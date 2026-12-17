@@ -46,6 +46,9 @@ public class StationSettingsService {
         StationEntity station = retailerScopeHelper.resolveAccessibleStation(stationId, null);
         station.setAuthorizedTestingLiters(request.getAuthorizedTestingLiters());
         station.setDipVarianceToleranceLiters(request.getDipVarianceToleranceLiters());
+        if (request.getSensorEnabled() != null) {
+            station.setSensorEnabled(request.getSensorEnabled());
+        }
         return toResponse(stationRepository.save(station));
     }
 
@@ -72,6 +75,10 @@ public class StationSettingsService {
         return station.getAuthorizedTestingLiters() != null ? station.getAuthorizedTestingLiters() : DEFAULT_TESTING_LITERS;
     }
 
+    public static boolean sensorEnabled(StationEntity station) {
+        return Boolean.TRUE.equals(station.getSensorEnabled());
+    }
+
     public static BigDecimal dipTolerance(StationEntity station) {
         return station.getDipVarianceToleranceLiters() != null
                 ? station.getDipVarianceToleranceLiters() : DEFAULT_DIP_TOLERANCE_LITERS;
@@ -83,7 +90,7 @@ public class StationSettingsService {
                 .findAllByStationIdAndTenantIdAndIsDeletedFalse(station.getId(), station.getTenantId()).stream()
                 .map(DispensingPointEntity::getFuelType).distinct().sorted().toList();
         return new StationSettingsResponse(station.getId(), prices.current(Instant.now()), fuelTypes,
-                testingLimit(station), dipTolerance(station));
+                testingLimit(station), dipTolerance(station), sensorEnabled(station));
     }
 
     /** A station's price history, newest first. */

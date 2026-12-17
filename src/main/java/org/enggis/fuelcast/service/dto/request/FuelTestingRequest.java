@@ -1,7 +1,6 @@
 package org.enggis.fuelcast.service.dto.request;
 
 import jakarta.validation.constraints.Digits;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
@@ -16,18 +15,25 @@ public class FuelTestingRequest {
     @NotNull(message = "Shift assignment ID is required")
     private UUID shiftAssignmentId;
 
-    @NotNull(message = "Capture the before-testing photo")
+    /** A meter photo is optional for testing. When one is given, its value is used and a typed value is ignored. */
     private UUID beforeExtractionId;
 
-    @NotNull(message = "Capture the after-testing photo")
     private UUID afterExtractionId;
+
+    @PositiveOrZero
+    @Digits(integer = 12, fraction = 2)
+    private BigDecimal beforeReadingLiters;
+
+    @PositiveOrZero
+    @Digits(integer = 12, fraction = 2)
+    private BigDecimal afterReadingLiters;
 
     @NotNull(message = "Enter the fuel returned to the tank")
     @PositiveOrZero
     @Digits(integer = 8, fraction = 2)
     private BigDecimal returnedToTankLiters;
 
-    @NotBlank(message = "Testing reason is required")
+    /** Required when the test goes over the station's limit. */
     @Size(max = 300)
-    private String reason;
+    private String staffExplanation;
 }

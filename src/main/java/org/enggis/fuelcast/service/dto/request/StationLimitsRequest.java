@@ -19,4 +19,7 @@ public class StationLimitsRequest {
     @PositiveOrZero
     @Digits(integer = 8, fraction = 2)
     private BigDecimal dipVarianceToleranceLiters;
+
+    /** Left as it is when empty. */
+    private Boolean sensorEnabled;
 }

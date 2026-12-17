@@ -3,6 +3,7 @@ package org.enggis.fuelcast.service.dto.response;
 import org.enggis.fuelcast.service.enums.ShiftStatus;
 import org.enggis.fuelcast.service.enums.ShiftType;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -27,5 +28,6 @@ public record StaffDutyResponse(
         List<DutyPumpResponse> pumps,
         DutyTotalsResponse totals,
         PaymentCollectionResponse payment,
-        List<NextStaffResponse> nextStaff) {
+        List<NextStaffResponse> nextStaff,
+        BigDecimal authorizedTestingLiters) {
 }

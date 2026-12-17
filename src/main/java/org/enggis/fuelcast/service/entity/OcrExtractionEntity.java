@@ -43,6 +43,14 @@ public class OcrExtractionEntity extends BaseEntity {
     @Column(name = "raw_text", length = 1000)
     private String rawText;
 
+    /** JSON list of the rows on the screen, kept only when the photo shows more than one reading to choose from. */
+    @Column(name = "readings", length = 2000)
+    private String readings;
+
+    /** Position in {@link #readings} of the row the person chose. */
+    @Column(name = "selected_reading")
+    private Integer selectedReading;
+
     @Column(name = "requested_by_user_id", nullable = false)
     private UUID requestedByUserId;
 

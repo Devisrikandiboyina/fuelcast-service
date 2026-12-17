@@ -37,6 +37,8 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class FuelTestingService {
 
+    public static final String EXCESS_TESTING = "EXCESS_TESTING";
+
     private final RetailerScopeHelper retailerScopeHelper;
     private final ShiftAssignmentRepository assignmentRepository;
     private final MeterReadingRepository readingRepository;
@@ -44,7 +46,6 @@ public class FuelTestingService {
     private final OperationalAlertRepository alertRepository;
     private final OcrService ocrService;
     private final TankStockService tankStockService;
-    private final ShiftPaymentService paymentService;
     private final NotificationService notificationService;
 
     @Transactional
@@ -66,17 +67,17 @@ public class FuelTestingService {
             throw new BusinessValidationException("This nozzle is already closed for the shift");
         }
 
-        OcrExtractionEntity before = ocrService.use(request.getBeforeExtractionId());
-        OcrExtractionEntity after = ocrService.use(request.getAfterExtractionId());
+        Meter before = meter(request.getBeforeExtractionId(), request.getBeforeReadingLiters(), "before-testing");
+        Meter after = meter(request.getAfterExtractionId(), request.getAfterReadingLiters(), "after-testing");
         BigDecimal lowest = testingRepository
                 .findAllByShiftAssignmentIdInAndIsDeletedFalseOrderByTestedAt(List.of(assignment.getId())).stream()
                 .map(FuelTestingRecordEntity::getAfterReading)
                 .reduce(reading.getOpeningTotalizerLiters(), BigDecimal::max);
-        if (before.getDetectedValue().compareTo(lowest) < 0) {
-            throw new BusinessValidationException("The before-testing reading " + before.getDetectedValue()
+        if (before.value().compareTo(lowest) < 0) {
+            throw new BusinessValidationException("The before-testing reading " + before.value()
                     + " L is below the last reading of this nozzle (" + lowest + " L)");
         }
-        BigDecimal actual = after.getDetectedValue().subtract(before.getDetectedValue());
+        BigDecimal actual = after.value().subtract(before.value());
         if (actual.signum() <= 0) {
             throw new BusinessValidationException("The after-testing reading must be higher than the before-testing reading");
         }
@@ -86,22 +87,27 @@ public class FuelTestingService {
 
         BigDecimal limit = StationSettingsService.testingLimit(station);
         BigDecimal excess = actual.subtract(limit).max(BigDecimal.ZERO);
+        String explanation = request.getStaffExplanation() == null ? "" : request.getStaffExplanation().trim();
+        if (excess.signum() > 0 && explanation.isEmpty()) {
+            throw new BusinessValidationException("Explain why more than " + limit + " L was tested");
+        }
         FuelTestingRecordEntity saved = testingRepository.save(FuelTestingRecordEntity.builder()
                 .station(station)
                 .dispensingPoint(point)
+                .tank(point.getTank())
                 .shiftAssignment(assignment)
                 .staffProfile(assignment.getStaffProfile())
                 .businessDate(assignment.getShiftDate())
                 .authorizedLiters(limit)
-                .beforeReading(before.getDetectedValue())
-                .beforeImageUrl(before.getImageUrl())
-                .afterReading(after.getDetectedValue())
-                .afterImageUrl(after.getImageUrl())
+                .beforeReading(before.value())
+                .beforeImageUrl(before.imageUrl())
+                .afterReading(after.value())
+                .afterImageUrl(after.imageUrl())
                 .actualLiters(actual)
                 .excessLiters(excess)
                 .returnedToTankLiters(request.getReturnedToTankLiters())
-                .reason(request.getReason().trim())
-                .reviewStatus(excess.signum() > 0 ? TestingReviewStatus.PENDING_REVIEW : TestingReviewStatus.WITHIN_LIMIT)
+                .reason(explanation)
+                .reviewStatus(excess.signum() > 0 ? TestingReviewStatus.FLAGGED_EXCESS : TestingReviewStatus.APPROVED)
                 .testedAt(Instant.now())
                 .tenantId(assignment.getTenantId())
                 .build());
@@ -115,7 +121,7 @@ public class FuelTestingService {
                     + point.getName() + ", " + excess + " L above the " + limit + " L limit.";
             alertRepository.save(OperationalAlertEntity.builder()
                     .distributor(station.getDistributor()).station(station).tank(point.getTank())
-                    .category("FUEL_TESTING").severity(AlertSeverity.WARNING)
+                    .category(EXCESS_TESTING).severity(AlertSeverity.CRITICAL).referenceId(saved.getId())
                     .title("Excess fuel testing: " + point.getName()).message(message)
                     .tenantId(station.getTenantId()).build());
             notificationService.notifyOwner(station, "Excess fuel testing", message, "/dealer/dashboard");
@@ -124,33 +130,64 @@ public class FuelTestingService {
     }
 
     @Transactional
-    public FuelTestingResponse review(UUID stationId, UUID testId, ReviewTestingRequest request) {
-        StationEntity station = retailerScopeHelper.resolveAccessibleStation(stationId, null);
-        FuelTestingRecordEntity test = testingRepository.findByIdAndStationIdAndIsDeletedFalse(testId, station.getId())
+    public FuelTestingResponse review(UUID testId, ReviewTestingRequest request) {
+        FuelTestingRecordEntity test = testingRepository
+                .findByIdAndTenantIdAndIsDeletedFalse(testId, SecurityContextUtils.getTenantId())
                 .orElseThrow(() -> new ResourceNotFoundException("Fuel test not found with id: " + testId));
-        if (test.getReviewStatus() != TestingReviewStatus.PENDING_REVIEW) {
+        retailerScopeHelper.resolveAccessibleStation(test.getStation().getId(), null);
+        if (test.getReviewedAt() != null || test.getExcessLiters().signum() == 0) {
             throw new BusinessValidationException("This fuel test does not need a review");
         }
-        test.setReviewStatus(request.getApproved() ? TestingReviewStatus.APPROVED : TestingReviewStatus.REJECTED);
+        if (test.getStaffProfile().getUser().getId().equals(SecurityContextUtils.getUserId())) {
+            throw new BusinessValidationException("You cannot review your own fuel test");
+        }
+        test.setReviewStatus(request.getApproved() ? TestingReviewStatus.APPROVED : TestingReviewStatus.FLAGGED_EXCESS);
         test.setReviewedByUserId(SecurityContextUtils.getUserId());
         test.setReviewNotes(request.getReviewNotes());
         test.setReviewedAt(Instant.now());
-        FuelTestingRecordEntity saved = testingRepository.saveAndFlush(test);
-        paymentService.recalculate(saved.getShiftAssignment());
+        FuelTestingRecordEntity saved = testingRepository.save(test);
+        alertRepository.findAllByReferenceIdAndResolvedFalseAndIsDeletedFalse(testId).forEach(alert -> {
+            alert.setResolved(true);
+            alert.setResolvedAt(Instant.now());
+        });
         notificationService.notifyStaff(saved.getStaffProfile(),
-                "Fuel test " + (request.getApproved() ? "approved" : "rejected"),
+                "Fuel test " + (request.getApproved() ? "approved" : "flagged"),
                 "The owner reviewed your " + saved.getActualLiters() + " L test on "
                         + saved.getDispensingPoint().getName() + ".", "/staff/fuel-testing");
         return toResponse(saved);
     }
 
     @Transactional(readOnly = true)
-    public List<FuelTestingResponse> getStationTests(UUID stationId, LocalDate from, LocalDate to) {
+    public List<FuelTestingResponse> getStationTests(UUID stationId, LocalDate from, LocalDate to, UUID dispensingPointId) {
         StationEntity station = retailerScopeHelper.resolveAccessibleStation(stationId, null);
         LocalDate end = to != null ? to : LocalDate.now(StaffDutyService.STATION_ZONE);
         LocalDate start = from != null ? from : end.minusDays(7);
         return testingRepository.findAllByStationIdAndBusinessDateBetweenAndIsDeletedFalseOrderByTestedAtDesc(
-                station.getId(), start, end).stream().map(FuelTestingService::toResponse).toList();
+                station.getId(), start, end).stream()
+                .filter(t -> dispensingPointId == null || t.getDispensingPoint().getId().equals(dispensingPointId))
+                .map(FuelTestingService::toResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<FuelTestingResponse> getMyTests(LocalDate date) {
+        LocalDate day = date != null ? date : LocalDate.now(StaffDutyService.STATION_ZONE);
+        return testingRepository.findAllByStaffProfileUserIdAndTenantIdAndBusinessDateAndIsDeletedFalseOrderByTestedAtDesc(
+                        SecurityContextUtils.getUserId(), SecurityContextUtils.getTenantId(), day).stream()
+                .map(FuelTestingService::toResponse).toList();
+    }
+
+    private record Meter(BigDecimal value, String imageUrl) {
+    }
+
+    private Meter meter(UUID extractionId, BigDecimal typed, String label) {
+        if (extractionId != null) {
+            OcrExtractionEntity photo = ocrService.use(extractionId);
+            return new Meter(photo.getDetectedValue(), photo.getImageUrl());
+        }
+        if (typed == null) {
+            throw new BusinessValidationException("Enter the " + label + " reading or take a photo of the meter");
+        }
+        return new Meter(typed, null);
     }
 
     static FuelTestingResponse toResponse(FuelTestingRecordEntity t) {
@@ -160,7 +197,7 @@ public class FuelTestingService {
                 point.getDispensingUnitName(), point.getFuelType(), StaffDutyService.fullName(user),
                 t.getShiftAssignment().getShiftConfig().getName(), t.getBusinessDate(), t.getAuthorizedLiters(),
                 t.getBeforeReading(), t.getBeforeImageUrl(), t.getAfterReading(), t.getAfterImageUrl(),
-                t.getActualLiters(), t.getExcessLiters(), t.getReturnedToTankLiters(), t.nonBillableLiters(),
-                t.getReason(), t.getReviewStatus(), t.getReviewNotes(), t.getTestedAt());
+                t.getActualLiters(), t.getExcessLiters(), t.getReturnedToTankLiters(),
+                t.getReason(), t.getReviewStatus(), t.getReviewNotes(), t.getReviewedAt(), t.getTestedAt());
     }
 }

@@ -16,13 +16,20 @@ import org.springframework.web.client.RestClientException;
 
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Calls the Python OCR service. */
 @Component
 @Slf4j
 public class OcrClient {
 
-    public record Result(BigDecimal value, int confidence, String rawText) {
+    /** One row of the display. The label may be empty. */
+    public record Reading(String label, BigDecimal value, int confidence) {
+    }
+
+    /** Has no value but several readings when one screen shows more than one totalizer. */
+    public record Result(BigDecimal value, int confidence, String rawText, List<Reading> readings) {
     }
 
     private final RestClient restClient;
@@ -54,8 +61,13 @@ public class OcrClient {
                     })
                     .body(String.class);
             JsonNode node = objectMapper.readTree(json);
+            List<Reading> readings = new ArrayList<>();
+            for (JsonNode row : node.path("readings")) {
+                readings.add(new Reading(row.path("label").asText(""), new BigDecimal(row.get("value").asText()),
+                        row.path("confidence").asInt()));
+            }
             return new Result(node.hasNonNull("value") ? new BigDecimal(node.get("value").asText()) : null,
-                    node.path("confidence").asInt(), node.path("rawText").asText(""));
+                    node.path("confidence").asInt(), node.path("rawText").asText(""), readings);
         } catch (RestClientException | JsonProcessingException e) {
             log.error("OCR service call failed: {}", e.getMessage());
             throw new BusinessValidationException("The meter reading service is not available. Try again in a moment");

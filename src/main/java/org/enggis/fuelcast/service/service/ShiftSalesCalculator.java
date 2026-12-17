@@ -18,7 +18,7 @@ public final class ShiftSalesCalculator {
     }
 
     public static NozzleSale nozzleSale(MeterReadingEntity reading, List<FuelTestingRecordEntity> tests, BigDecimal price) {
-        BigDecimal testing = tests.stream().map(FuelTestingRecordEntity::nonBillableLiters)
+        BigDecimal testing = tests.stream().map(FuelTestingRecordEntity::getReturnedToTankLiters)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         if (reading == null || reading.getClosingTotalizerLiters() == null) {
             return new NozzleSale(null, testing, null, null);

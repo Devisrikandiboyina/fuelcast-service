@@ -12,7 +12,11 @@ import java.util.UUID;
 
 public interface FuelTestingRecordRepository extends JpaRepository<FuelTestingRecordEntity, UUID> {
 
-    Optional<FuelTestingRecordEntity> findByIdAndStationIdAndIsDeletedFalse(UUID id, UUID stationId);
+    Optional<FuelTestingRecordEntity> findByIdAndTenantIdAndIsDeletedFalse(UUID id, String tenantId);
+
+    @EntityGraph(attributePaths = {"dispensingPoint", "shiftAssignment", "shiftAssignment.shiftConfig", "staffProfile", "staffProfile.user"})
+    List<FuelTestingRecordEntity> findAllByStaffProfileUserIdAndTenantIdAndBusinessDateAndIsDeletedFalseOrderByTestedAtDesc(
+            UUID userId, String tenantId, LocalDate businessDate);
 
     List<FuelTestingRecordEntity> findAllByShiftAssignmentIdInAndIsDeletedFalseOrderByTestedAt(
             Collection<UUID> assignmentIds);

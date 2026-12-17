@@ -63,4 +63,8 @@ public class OperationalAlertEntity extends BaseEntity {
 
     @Column(name = "category", length = 40)
     private String category;
+
+    /** The record this alert is about, so that reviewing it also closes the alert. */
+    @Column(name = "reference_id")
+    private UUID referenceId;
 }

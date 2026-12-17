@@ -14,6 +14,8 @@ import org.enggis.fuelcast.service.exception.BusinessValidationException;
 import org.enggis.fuelcast.service.exception.ResourceNotFoundException;
 import org.enggis.fuelcast.service.repository.*;
 import org.enggis.fuelcast.service.service.StationTankService;
+import org.enggis.fuelcast.service.service.StationSettingsService;
+import org.enggis.fuelcast.service.service.TankStockService;
 import org.enggis.fuelcast.service.service.TankDipService;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -34,6 +36,7 @@ public class StationTankServiceImpl implements StationTankService {
     private final FuelTankRepository fuelTankRepository;
     private final DispensingPointRepository dispensingPointRepository;
     private final TankSensorReadingRepository tankSensorReadingRepository;
+    private final TankStockService tankStockService;
     private final OperationalAlertRepository operationalAlertRepository;
 
     @Override
@@ -166,11 +169,12 @@ public class StationTankServiceImpl implements StationTankService {
             throw new BusinessValidationException("Tank volume cannot be negative");
         }
 
-        tank.setCurrentVolumeLiters(request.getCurrentVolumeLiters());
+        tankStockService.measure(TankSensorReadingEntity.builder()
+                .tank(tank).sensorSource(TankDipService.MANUAL_DIP)
+                .measuredVolumeLiters(request.getCurrentVolumeLiters()).recordedAt(Instant.now()).build());
         if (request.getAvgDailySalesLiters() != null && request.getAvgDailySalesLiters().signum() > 0) {
             tank.setAvgDailySalesLiters(request.getAvgDailySalesLiters());
         }
-        tank.setLastDipSyncAt(Instant.now());
         FuelTankEntity saved = fuelTankRepository.save(tank);
 
         evaluateAndCreateAlertIfNeeded(saved);
@@ -244,24 +248,15 @@ public class StationTankServiceImpl implements StationTankService {
                 || request.getMeasuredVolumeLiters().compareTo(tank.getCapacityLiters()) > 0) {
             throw new BusinessValidationException("Sensor volume must be between 0 and tank capacity");
         }
-        Instant now = Instant.now();
-        tank.setCurrentVolumeLiters(request.getMeasuredVolumeLiters());
-        tank.setLastDipSyncAt(now);
-        fuelTankRepository.save(tank);
-        evaluateAndCreateAlertIfNeeded(tank);
-
-        TankSensorReadingEntity reading = tankSensorReadingRepository.save(TankSensorReadingEntity.builder()
-                .station(tank.getStation())
+        TankSensorReadingEntity reading = tankStockService.measure(TankSensorReadingEntity.builder()
                 .tank(tank)
-                .probeCode(tank.getProbeCode())
                 .measuredVolumeLiters(request.getMeasuredVolumeLiters())
-                .ullageLiters(tank.computeFreeUllageLiters())
                 .temperatureCelsius(request.getTemperatureCelsius())
                 .waterLevelMm(request.getWaterLevelMm())
                 .sensorSource(request.getSensorSource() != null ? request.getSensorSource() : "ATG_SENSOR")
-                .recordedAt(now)
-                .tenantId(tank.getTenantId())
+                .recordedAt(Instant.now())
                 .build());
+        evaluateAndCreateAlertIfNeeded(tank);
         return toSensorResponse(reading);
     }
 
@@ -284,13 +279,15 @@ public class StationTankServiceImpl implements StationTankService {
     }
 
     /**
-     * Daily sensor telemetry capture job (06:00 AM daily) persisting ATG tank level snapshots.
+     * Daily sensor telemetry capture job (06:00 AM daily) persisting ATG tank level snapshots. Skips stations without a
+     * sensor, where a copy of the stock figure would look like a real reading.
      */
     @Scheduled(cron = "0 0 6 * * *")
     @Transactional
     public void captureDailyScheduledSensorSnapshots() {
         List<FuelTankEntity> tanks = fuelTankRepository.findAll().stream()
-                .filter(t -> !t.isDeleted() && t.isActive() && t.getStation().isTelemetryActive())
+                .filter(t -> !t.isDeleted() && t.isActive() && t.getStation().isTelemetryActive()
+                        && StationSettingsService.sensorEnabled(t.getStation()))
                 .toList();
         Instant now = Instant.now();
         for (FuelTankEntity t : tanks) {

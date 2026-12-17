@@ -11,5 +11,6 @@ public record StationSettingsResponse(
         List<FuelPriceResponse> fuelPrices,
         List<FuelType> fuelTypes,
         BigDecimal authorizedTestingLiters,
-        BigDecimal dipVarianceToleranceLiters) {
+        BigDecimal dipVarianceToleranceLiters,
+        boolean sensorEnabled) {
 }
